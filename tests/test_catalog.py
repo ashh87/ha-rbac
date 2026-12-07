@@ -419,14 +419,29 @@ async def test_a_command_that_gates_on_admin_inline_is_admin_tier(
     administrator who is not the owner reached them: Core restarts, every MQTT
     topic, the whole event bus. The payloads core lets anyone send stay open,
     which is what keeps ingress working for a restricted user.
+
+    Home Assistant 2026.12 made `supervisor/api` administrative outright and
+    dropped its ingress exemption; the frontend opens ingress through the
+    `supervisor/ingress/*` commands, which check the panel in their body
+    without raising for everyone else. The exemption is followed where core
+    still has it, and those commands stay open where core has them.
     """
-    from homeassistant.components.hassio.websocket_api import (  # noqa: PLC0415
-        websocket_supervisor_api,
+    from homeassistant.components.hassio import (  # noqa: PLC0415
+        websocket_api as hassio_ws,
     )
     from homeassistant.components.websocket_api import commands  # noqa: PLC0415
 
     await async_setup_component(hass, "websocket_api", {})
-    hass.data["websocket_api"]["supervisor/api"] = (websocket_supervisor_api, None)
+    hass.data["websocket_api"]["supervisor/api"] = (
+        hassio_ws.websocket_supervisor_api,
+        None,
+    )
+    ingress_session = getattr(hassio_ws, "websocket_ingress_session", None)
+    if ingress_session is not None:
+        hass.data["websocket_api"]["supervisor/ingress/session"] = (
+            ingress_session,
+            None,
+        )
     catalog = Catalog(hass)
     catalog.rebuild()
 
@@ -434,10 +449,15 @@ async def test_a_command_that_gates_on_admin_inline_is_admin_tier(
     assert (
         catalog.tier_for("supervisor/api", {"endpoint": "/core/restart"}) == TIER_ADMIN
     )
-    assert (
-        catalog.tier_for("supervisor/api", {"endpoint": "/ingress/session"})
-        == TIER_OPEN
+    exempt = hasattr(hassio_ws, "WS_NO_ADMIN_ENDPOINTS")
+    assert catalog.tier_for("supervisor/api", {"endpoint": "/ingress/session"}) == (
+        TIER_OPEN if exempt else TIER_ADMIN
     )
+    if ingress_session is not None:
+        assert (
+            catalog.tier_for("supervisor/ingress/session", {"slug": "an_addon"})
+            == TIER_OPEN
+        )
     assert catalog.tier_for("subscribe_events", {"event_type": "call_service"}) == (
         TIER_ADMIN
     )
